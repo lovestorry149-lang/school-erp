@@ -1,0 +1,408 @@
+// School ERP SaaS — Prisma schema
+// MULTI-TENANCY RULE: every tenant-owned table carries schoolId and every
+// query in the service layer MUST filter by it (see middleware/tenant.middleware.ts).
+// Super Admin is the only role allowed to query across schools.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// PLATFORM LEVEL (cross-tenant — owned by Super Admin)
+// ──────────────────────────────────────────────────────────────────────────
+
+enum PlanTier {
+  TRIAL
+  BASIC
+  STANDARD
+  PREMIUM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+}
+
+enum SchoolStatus {
+  PENDING_SETUP
+  ACTIVE
+  BLOCKED
+}
+
+model School {
+  id          String       @id @default(cuid())
+  name        String
+  slug        String       @unique // used in subdomain / public student URLs
+  logoUrl     String?
+  address     String?
+  phone       String?
+  email       String?
+  principalName String?
+  status      SchoolStatus @default(PENDING_SETUP)
+  setupCompletedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  users         User[]
+  students      Student[]
+  teachers      Teacher[]
+  classes       Class[]
+  sections      Section[]
+  attendance    Attendance[]
+  results       Result[]
+  fees          Fee[]
+  documents     Document[]
+  notifications Notification[]
+  notices       Notice[]
+  homework      Homework[]
+  subscription  Subscription?
+  activityLogs  ActivityLog[]
+
+  @@index([status])
+}
+
+model Subscription {
+  id          String             @id @default(cuid())
+  schoolId    String             @unique
+  school      School             @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  plan        PlanTier           @default(TRIAL)
+  status      SubscriptionStatus @default(TRIALING)
+  seatsLimit  Int                @default(200) // max students allowed on plan
+  currentPeriodEnd DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+}
+
+// Platform-wide append-only audit trail — used by Super Admin "support mode"
+model ActivityLog {
+  id        String   @id @default(cuid())
+  schoolId  String?
+  school    School?  @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  actorUserId String?
+  action    String   // e.g. "STUDENT_CREATED", "SCHOOL_BLOCKED"
+  metaJson  String?  // serialized JSON details
+  createdAt DateTime @default(now())
+
+  @@index([schoolId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// AUTH / ROLES
+// ──────────────────────────────────────────────────────────────────────────
+
+enum Role {
+  SUPER_ADMIN
+  PRINCIPAL
+  TEACHER
+  STUDENT
+}
+
+// One row per human login. SUPER_ADMIN rows have schoolId = null.
+// PRINCIPAL / TEACHER rows are tied 1:1 to a school.
+// STUDENT auth is handled via Student.registrationNo + Student.passwordHash
+// directly (no separate User row) — see Student model below.
+model User {
+  id           String   @id @default(cuid())
+  schoolId     String?
+  school       School?  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  email        String
+  passwordHash String
+  role         Role
+  name         String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  refreshTokens RefreshToken[]
+  teacherProfile Teacher?
+
+  @@unique([schoolId, email]) // email unique PER SCHOOL, not globally
+  @@index([schoolId])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// ACADEMIC STRUCTURE
+// ──────────────────────────────────────────────────────────────────────────
+
+model Class {
+  id        String   @id @default(cuid())
+  schoolId  String
+  school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  name      String   // e.g. "Class 8"
+  createdAt DateTime @default(now())
+
+  sections  Section[]
+  students  Student[]
+
+  @@unique([schoolId, name])
+  @@index([schoolId])
+}
+
+model Section {
+  id        String   @id @default(cuid())
+  schoolId  String
+  school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classId   String
+  class     Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
+  name      String   // e.g. "A"
+  createdAt DateTime @default(now())
+
+  students    Student[]
+  teacherLinks TeacherSection[]
+
+  @@unique([classId, name])
+  @@index([schoolId])
+}
+
+model Teacher {
+  id        String   @id @default(cuid())
+  schoolId  String
+  school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phone     String?
+  subject   String?
+  createdAt DateTime @default(now())
+
+  sectionLinks TeacherSection[]
+  resultsGiven Result[]
+  attendanceTaken Attendance[]
+  homework     Homework[]
+
+  @@index([schoolId])
+}
+
+// Which sections a teacher is assigned to (a teacher may teach several)
+model TeacherSection {
+  id        String  @id @default(cuid())
+  teacherId String
+  teacher   Teacher @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  sectionId String
+  section   Section @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+
+  @@unique([teacherId, sectionId])
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+model Student {
+  id              String   @id @default(cuid())
+  schoolId        String
+  school          School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentCode     String   // e.g. ST202601 — human-readable, unique per school
+  registrationNo  String   // 6-digit login identifier, unique per school
+  passwordHash    String
+  name            String
+  photoUrl        String?
+  dateOfBirth     DateTime?
+  gender          Gender?
+  guardianName    String?
+  guardianPhone   String?
+  guardianRelation String?
+  address         String?
+  classId         String
+  class           Class    @relation(fields: [classId], references: [id])
+  sectionId       String
+  section         Section  @relation(fields: [sectionId], references: [id])
+  roll            Int?
+  admittedAt      DateTime @default(now())
+  isActive        Boolean  @default(true)
+  publicSlug      String   @unique // for /student/[publicSlug] shareable profile
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  attendance   Attendance[]
+  results      Result[]
+  fees         Fee[]
+  documents    Document[]
+  refreshTokens StudentRefreshToken[]
+
+  @@unique([schoolId, studentCode])
+  @@unique([schoolId, registrationNo])
+  @@index([schoolId, classId, sectionId])
+}
+
+model StudentRefreshToken {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([studentId])
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// ATTENDANCE / RESULTS / FEES
+// ──────────────────────────────────────────────────────────────────────────
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  EXCUSED
+}
+
+model Attendance {
+  id        String           @id @default(cuid())
+  schoolId  String
+  school    School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId String
+  student   Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date      DateTime         @db.Date
+  status    AttendanceStatus
+  markedByTeacherId String?
+  markedByTeacher   Teacher? @relation(fields: [markedByTeacherId], references: [id], onDelete: SetNull)
+  createdAt DateTime         @default(now())
+
+  @@unique([studentId, date]) // one record per student per day
+  @@index([schoolId, date])
+}
+
+model Result {
+  id          String   @id @default(cuid())
+  schoolId    String
+  school      School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId   String
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  examName    String   // e.g. "Mid-Term 2026"
+  subject     String
+  marksObtained Float
+  totalMarks  Float
+  grade       String?
+  examDate    DateTime @db.Date
+  enteredByTeacherId String?
+  enteredByTeacher   Teacher? @relation(fields: [enteredByTeacherId], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@index([schoolId, studentId])
+}
+
+enum FeeType {
+  MONTHLY
+  EXAM
+  TRANSPORT
+  OTHER
+}
+
+enum FeeStatus {
+  PAID
+  UNPAID
+  PENDING
+}
+
+model Fee {
+  id          String    @id @default(cuid())
+  schoolId    String
+  school      School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId   String
+  student     Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  type        FeeType
+  title       String    // e.g. "June 2026 Tuition"
+  amount      Float
+  dueDate     DateTime  @db.Date
+  status      FeeStatus @default(UNPAID)
+  paidAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([schoolId, studentId, status])
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// CONTENT / COMMS
+// ──────────────────────────────────────────────────────────────────────────
+
+enum DocumentType {
+  CERTIFICATE
+  PHOTO
+  PDF
+  OTHER
+}
+
+model Document {
+  id        String       @id @default(cuid())
+  schoolId  String
+  school    School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId String?
+  student   Student?     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  type      DocumentType
+  title     String
+  fileUrl   String
+  uploadedAt DateTime    @default(now())
+
+  @@index([schoolId, studentId])
+}
+
+model Notice {
+  id        String   @id @default(cuid())
+  schoolId  String
+  school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  publishedAt DateTime @default(now())
+
+  @@index([schoolId, publishedAt])
+}
+
+model Homework {
+  id          String   @id @default(cuid())
+  schoolId    String
+  school      School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  sectionId   String
+  classId     String
+  subject     String
+  title       String
+  description String?
+  fileUrl     String?
+  teacherId   String
+  teacher     Teacher  @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  dueDate     DateTime @db.Date
+  createdAt   DateTime @default(now())
+
+  @@index([schoolId, sectionId])
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+}
+
+model Notification {
+  id        String              @id @default(cuid())
+  schoolId  String
+  school    School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studentId String?
+  channel   NotificationChannel @default(IN_APP)
+  title     String
+  body      String
+  readAt    DateTime?
+  createdAt DateTime            @default(now())
+
+  @@index([schoolId, studentId])
+}

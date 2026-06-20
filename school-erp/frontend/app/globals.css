@@ -1,0 +1,39 @@
+@import url("https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-fraunces: "Fraunces", serif;
+  --font-jakarta: "Plus Jakarta Sans", sans-serif;
+  --font-plex-mono: "IBM Plex Mono", monospace;
+}
+
+body {
+  @apply bg-paper-50 text-ink-900 font-sans antialiased dark:bg-nightbg dark:text-paper-50;
+  background-image: radial-gradient(circle, rgba(59, 69, 168, 0.07) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.dark body {
+  background-image: radial-gradient(circle, rgba(196, 202, 240, 0.06) 1px, transparent 1px);
+}
+
+@layer components {
+  .glass {
+    @apply bg-white/70 dark:bg-white/[0.04] backdrop-blur-xl border border-white/60 dark:border-white/10 shadow-glass dark:shadow-glass-dark;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-scholar-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-scholar-500 active:scale-[0.98];
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-ink-900/10 dark:border-white/15 bg-transparent px-5 py-2.5 text-sm font-semibold text-ink-900 dark:text-paper-50 transition hover:bg-ink-900/5 dark:hover:bg-white/5;
+  }
+  .input-field {
+    @apply w-full rounded-lg border border-ink-900/10 dark:border-white/15 bg-white/80 dark:bg-white/5 px-3.5 py-2.5 text-sm outline-none transition focus:border-scholar-500 focus:ring-2 focus:ring-scholar-500/20;
+  }
+  .label-text {
+    @apply mb-1.5 block text-xs font-semibold uppercase tracking-wide text-ink-400;
+  }
+}
